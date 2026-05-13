@@ -1,0 +1,238 @@
+import math
+import os
+
+import FreeCAD as App
+import Part
+from FreeCAD import Base
+
+
+# Original Italian-inspired sports car model for FreeCAD.
+# This is not an exact Ferrari model and includes no Ferrari badge or trademark.
+# Set EXPORT_STL = True to export printable STL files into ../STL.
+
+DOC_NAME = "Italian_Sports_Car_Printable"
+EXPORT_STL = True
+SCALE = 1.0
+CAR_LENGTH = 180 * SCALE
+CAR_WIDTH = 78 * SCALE
+CAR_HEIGHT = 36 * SCALE
+WHEELBASE = 112 * SCALE
+WHEEL_RADIUS = 16 * SCALE
+WHEEL_WIDTH = 12 * SCALE
+AXLE_RADIUS = 2.4 * SCALE
+
+
+def vec(point):
+    return Base.Vector(point[0], point[1], point[2])
+
+
+def new_doc():
+    old = App.ActiveDocument
+    if old and old.Name == DOC_NAME:
+        App.closeDocument(old.Name)
+    return App.newDocument(DOC_NAME)
+
+
+def add_shape(doc, name, shape, color, printable=True):
+    obj = doc.addObject("Part::Feature", name)
+    obj.Shape = shape
+    obj.ViewObject.ShapeColor = color
+    obj.addProperty("App::PropertyBool", "PrintablePart", "Export", "Export this generated part as STL")
+    obj.PrintablePart = printable
+    return obj
+
+
+def box(size, center):
+    sx, sy, sz = size
+    shape = Part.makeBox(sx, sy, sz)
+    shape.translate(Base.Vector(-sx / 2, -sy / 2, -sz / 2))
+    shape.translate(vec(center))
+    return shape
+
+
+def cyl(radius, height, center, axis=(0, 0, 1)):
+    return Part.makeCylinder(radius, height, vec(center), vec(axis))
+
+
+def sphere(radius, center):
+    return Part.makeSphere(radius, vec(center))
+
+
+def rotate(shape, center, axis, angle):
+    shape.rotate(vec(center), vec(axis), angle)
+    return shape
+
+
+def rounded_box(size, center, radius):
+    sx, sy, sz = size
+    core_x = box((sx - 2 * radius, sy, sz), center)
+    core_y = box((sx, sy - 2 * radius, sz), center)
+    shape = core_x.fuse(core_y)
+    for x in (-sx / 2 + radius, sx / 2 - radius):
+        for y in (-sy / 2 + radius, sy / 2 - radius):
+            shape = shape.fuse(cyl(radius, sz, (center[0] + x, center[1] + y, center[2] - sz / 2)))
+    return shape
+
+
+def wedge(length, width, height, center, nose_down=True):
+    x0 = -length / 2
+    x1 = length / 2
+    y0 = -width / 2
+    y1 = width / 2
+    z0 = -height / 2
+    z1 = height / 2
+    if nose_down:
+        points = [
+            (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+            (x0, y0, z0 + height * 0.35), (x1, y0, z1), (x1, y1, z1), (x0, y1, z0 + height * 0.35),
+        ]
+    else:
+        points = [
+            (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+            (x0, y0, z1), (x1, y0, z0 + height * 0.35), (x1, y1, z0 + height * 0.35), (x0, y1, z1),
+        ]
+    verts = [vec((x + center[0], y + center[1], z + center[2])) for x, y, z in points]
+    faces = [
+        Part.Face(Part.makePolygon([verts[i] for i in [0, 1, 2, 3, 0]])),
+        Part.Face(Part.makePolygon([verts[i] for i in [4, 7, 6, 5, 4]])),
+        Part.Face(Part.makePolygon([verts[i] for i in [0, 4, 5, 1, 0]])),
+        Part.Face(Part.makePolygon([verts[i] for i in [1, 5, 6, 2, 1]])),
+        Part.Face(Part.makePolygon([verts[i] for i in [2, 6, 7, 3, 2]])),
+        Part.Face(Part.makePolygon([verts[i] for i in [3, 7, 4, 0, 3]])),
+    ]
+    return Part.Solid(Part.Shell(faces))
+
+
+def wheel_shape():
+    tire = cyl(WHEEL_RADIUS, WHEEL_WIDTH, (0, -WHEEL_WIDTH / 2, 0), (0, 1, 0))
+    rim = cyl(WHEEL_RADIUS * 0.62, WHEEL_WIDTH + 1, (0, -WHEEL_WIDTH / 2 - 0.5, 0), (0, 1, 0))
+    hub_hole = cyl(AXLE_RADIUS + 0.25, WHEEL_WIDTH + 3, (0, -WHEEL_WIDTH / 2 - 1.5, 0), (0, 1, 0))
+    wheel = tire.cut(rim).fuse(cyl(WHEEL_RADIUS * 0.48, WHEEL_WIDTH, (0, -WHEEL_WIDTH / 2, 0), (0, 1, 0)))
+    wheel = wheel.cut(hub_hole)
+
+    for angle in range(0, 360, 60):
+        spoke = box((WHEEL_RADIUS * 0.9, 2.2, 3.2), (0, 0, 0))
+        spoke = rotate(spoke, (0, 0, 0), (0, 1, 0), angle)
+        wheel = wheel.fuse(spoke)
+    return wheel
+
+
+def add_body(doc):
+    red = (0.86, 0.02, 0.02)
+    dark = (0.04, 0.04, 0.045)
+    glass = (0.05, 0.12, 0.18)
+
+    floor = rounded_box((CAR_LENGTH * 0.86, CAR_WIDTH * 0.82, 10), (0, 0, 12), 10)
+    nose = wedge(66, CAR_WIDTH * 0.72, 18, (-48, 0, 22), nose_down=True)
+    rear = wedge(58, CAR_WIDTH * 0.78, 22, (48, 0, 23), nose_down=False)
+    cabin = rounded_box((48, 48, 24), (10, 0, 36), 9)
+    cabin = cabin.cut(box((60, 60, 18), (10, 0, 48)))
+    body = floor.fuse(nose).fuse(rear).fuse(cabin)
+
+    # Wheel arches.
+    for x in (-WHEELBASE / 2, WHEELBASE / 2):
+        for y in (-CAR_WIDTH / 2, CAR_WIDTH / 2):
+            arch = cyl(WHEEL_RADIUS + 4, WHEEL_WIDTH + 8, (x, y - (WHEEL_WIDTH / 2 if y > 0 else -WHEEL_WIDTH / 2), 14), (0, 1, 0))
+            body = body.cut(arch)
+
+    # Cockpit glass cut/inset.
+    windshield = wedge(44, 40, 12, (-6, 0, 42), nose_down=True)
+    rear_glass = wedge(34, 38, 10, (29, 0, 40), nose_down=False)
+    body = body.cut(windshield).cut(rear_glass)
+
+    # Side intake cuts.
+    for y in (-CAR_WIDTH / 2 - 1, CAR_WIDTH / 2 + 1):
+        intake = box((28, 4, 10), (18, y, 22))
+        body = body.cut(intake)
+
+    add_shape(doc, "01_print_body_shell_original_sports_car", body, red)
+    add_shape(doc, "visual_windshield_glass_not_printed", windshield, glass, printable=False)
+    add_shape(doc, "visual_rear_glass_not_printed", rear_glass, glass, printable=False)
+
+    # Front splitter and rear diffuser.
+    splitter = box((56, CAR_WIDTH * 0.72, 3), (-72, 0, 9))
+    diffuser = box((36, CAR_WIDTH * 0.68, 4), (76, 0, 10))
+    add_shape(doc, "02_print_front_splitter", splitter, dark)
+    add_shape(doc, "03_print_rear_diffuser", diffuser, dark)
+
+
+def add_wheels_and_axles(doc):
+    tire_color = (0.025, 0.025, 0.025)
+    metal = (0.72, 0.72, 0.68)
+    wheel = wheel_shape()
+
+    for x, side_name in [(-WHEELBASE / 2, "front"), (WHEELBASE / 2, "rear")]:
+        axle = cyl(AXLE_RADIUS, CAR_WIDTH + 12, (x, -CAR_WIDTH / 2 - 6, WHEEL_RADIUS), (0, 1, 0))
+        add_shape(doc, "04_print_" + side_name + "_axle_pin", axle, metal)
+        for y, side in [(-CAR_WIDTH / 2 - 2, "left"), (CAR_WIDTH / 2 + 2, "right")]:
+            w = wheel.copy()
+            w.translate(vec((x, y, WHEEL_RADIUS)))
+            add_shape(doc, "05_print_" + side_name + "_" + side + "_wheel_spoked", w, tire_color)
+
+
+def add_details(doc):
+    red = (0.86, 0.02, 0.02)
+    dark = (0.04, 0.04, 0.045)
+    amber = (1.0, 0.62, 0.08)
+    white = (0.94, 0.94, 0.9)
+
+    # Rear wing as three printable pieces.
+    wing = box((54, 8, 4), (67, 0, 45))
+    left_pylon = box((4, 4, 18), (58, -18, 35))
+    right_pylon = box((4, 4, 18), (58, 18, 35))
+    add_shape(doc, "06_print_rear_wing", wing, dark)
+    add_shape(doc, "07_print_rear_wing_left_pylon", left_pylon, dark)
+    add_shape(doc, "08_print_rear_wing_right_pylon", right_pylon, dark)
+
+    # Mirrors.
+    for y, side in [(-CAR_WIDTH / 2 - 5, "left"), (CAR_WIDTH / 2 + 5, "right")]:
+        stem = box((3, 7, 3), (-13, y, 32))
+        mirror = sphere(4, (-17, y, 34))
+        add_shape(doc, "09_print_" + side + "_side_mirror", stem.fuse(mirror), red)
+
+    # Headlights and tail lights as colored inserts.
+    for y, side in [(-18, "left"), (18, "right")]:
+        add_shape(doc, "10_print_" + side + "_headlight_insert", box((10, 4, 4), (-83, y, 22)), white)
+        add_shape(doc, "11_print_" + side + "_tail_light_insert", box((8, 4, 4), (86, y, 23)), amber)
+
+    # Engine vents on rear deck.
+    for y in (-18, -9, 0, 9, 18):
+        add_shape(doc, "visual_rear_deck_vent_" + str(y).replace("-", "m"), box((24, 2, 1.5), (43, y, 36)), dark, printable=False)
+
+
+def add_reference_plate(doc):
+    plate = box((220, 120, 2), (0, 0, -1))
+    add_shape(doc, "visual_build_plate_reference_not_printed", plate, (0.82, 0.82, 0.78), printable=False)
+
+
+def export_printable_stls(doc):
+    try:
+        macro_dir = os.path.dirname(os.path.abspath(__file__))
+    except Exception:
+        macro_dir = os.getcwd()
+    folder = os.path.abspath(os.path.join(macro_dir, "..", "STL"))
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    for obj in doc.Objects:
+        if hasattr(obj, "PrintablePart") and obj.PrintablePart:
+            obj.Shape.exportStl(os.path.join(folder, obj.Name + ".stl"))
+
+
+doc = new_doc()
+add_body(doc)
+add_wheels_and_axles(doc)
+add_details(doc)
+add_reference_plate(doc)
+doc.recompute()
+
+if EXPORT_STL:
+    export_printable_stls(doc)
+
+try:
+    import FreeCADGui as Gui
+
+    Gui.ActiveDocument.ActiveView.viewAxometric()
+    Gui.SendMsgToActiveView("ViewFit")
+except Exception:
+    pass
+
